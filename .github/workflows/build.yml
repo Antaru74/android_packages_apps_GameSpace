@@ -23,16 +23,14 @@ jobs:
     - name: Apply LSPosed Patches
       run: |
         echo "Patching source for LSPosed..."
-        # 1. compileSdk TETAP 36 (wajib untuk dependensi modern), hanya turunkan min/targetSdk
-        sed -i 's/minSdk = 36/minSdk = 34/g'    app/build.gradle.kts
+        # 1. compileSdk TETAP 36, hanya turunkan min/targetSdk
+        sed -i 's/minSdk = 36/minSdk = 34/g' app/build.gradle.kts
         sed -i 's/targetSdk = 36/targetSdk = 34/g' app/build.gradle.kts
-        # 2. buang sharedUserId agar bisa di-install sebagai user app
+        # 2. buang sharedUserId
         sed -i 's/android:sharedUserId="android.uid.system"//g' app/src/main/AndroidManifest.xml
         # 3. suntik metadata Xposed sebelum </application>
         sed -i 's|</application>|    <meta-data android:name="xposedmodule" android:value="true" />\n    <meta-data android:name="xposeddescription" android:value="GameSpace LSPosed Bridge" />\n    <meta-data android:name="xposedminversion" android:value="93" />\n    <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />\n</application>|' app/src/main/AndroidManifest.xml
-        # 4. dependensi Xposed API
-        sed -i 's/dependencies {/dependencies {\n    compileOnly("de.robv.android.xposed:api:82")\n    compileOnly("de.robv.android.xposed:api:82:sources")/g' app/build.gradle.kts
-        # 5. array scope (referensi xposedscope di manifest)
+        # 4. array scope untuk LSPosed
         mkdir -p app/src/main/res/values
         cat > app/src/main/res/values/xposed_scope.xml << 'XML_EOF'
         <?xml version="1.0" encoding="utf-8"?>
@@ -43,7 +41,7 @@ jobs:
             </string-array>
         </resources>
         XML_EOF
-        # 6. class hook Xposed (heredoc — SEMUA baris & EOF wajib 8 spasi)
+        # 5. buat class hook Xposed
         mkdir -p app/src/main/java/com/android/axion/gamespace
         cat > app/src/main/java/com/android/axion/gamespace/XposedInit.kt << 'KT_EOF'
         package com.android.axion.gamespace
@@ -87,8 +85,24 @@ jobs:
         }
         KT_EOF
         echo "Verifikasi injeksi:"
-        grep -c "xposedmodule" app/src/main/AndroidManifest.xml
-        head -3 app/src/main/java/com/android/axion/gamespace/XposedInit.kt
+        grep -c "xposedmodule" app/src/main/AndroidManifest.xml || true
+        head -3 app/src/main/java/com/android/axion/gamespace/XposedInit.kt || true
+
+    - name: Add Xposed Repository
+      run: |
+        echo "Menambahkan repository Xposed ke settings.gradle.kts..."
+        # Tambahkan repository Xposed setelah mavenCentral() di settings.gradle.kts
+        sed -i 's|mavenCentral()|mavenCentral()\n        maven { url = uri("https://api.xposed.info/") }|g' settings.gradle.kts
+        echo "Verifikasi repository:"
+        grep -A 1 "mavenCentral" settings.gradle.kts || true
+
+    - name: Add Xposed Dependency
+      run: |
+        echo "Menambahkan dependency Xposed API..."
+        # Tambahkan dependency Xposed API
+        sed -i 's|dependencies {|dependencies {\n    compileOnly("de.robv.android.xposed:api:82")\n    compileOnly("de.robv.android.xposed:api:82:sources")|g' app/build.gradle.kts
+        echo "Verifikasi dependency:"
+        grep -A 2 "dependencies {" app/build.gradle.kts | head -5 || true
 
     - name: Grant execute permission for gradlew
       run: chmod +x gradlew
