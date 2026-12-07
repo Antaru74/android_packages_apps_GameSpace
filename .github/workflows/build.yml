@@ -1,0 +1,105 @@
+name: Build GameSpace with LSPosed Support
+
+on:
+  push:
+    branches: [ "lineage-23.2", "main" ]
+  workflow_dispatch: # Memungkinkan trigger manual dari tab Actions
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout Repository
+      uses: actions/checkout@v4
+
+    - name: Set up JDK 17
+      uses: actions/setup-java@v4
+      with:
+        java-version: '17'
+        distribution: 'temurin'
+        cache: gradle
+
+    - name: Apply LSPosed Patches (Heredoc & Sed)
+      run: |
+        echo "🔧 Memodifikasi source code untuk dukungan LSPosed..."
+
+        # 1. Turunkan SDK ke 34 (Android 14) agar lebih kompatibel dengan mayoritas ROM saat ini
+        sed -i 's/compileSdk = 36/compileSdk = 34/g' app/build.gradle.kts
+        sed -i 's/minSdk = 36/minSdk = 34/g' app/build.gradle.kts
+        sed -i 's/targetSdk = 36/targetSdk = 34/g' app/build.gradle.kts
+
+        # 2. Hapus android:sharedUserId="android.uid.system" agar tidak crash saat instal sebagai user app
+        sed -i 's/android:sharedUserId="android.uid.system"//g' app/src/main/AndroidManifest.xml
+
+        # 3. Suntikkan metadata Xposed ke dalam AndroidManifest.xml sebelum tag </application>
+        sed -i 's|</application>|    <meta-data android:name="xposedmodule" android:value="true"/>\n    <meta-data android:name="xposeddescription" android:value="GameSpace LSPosed Bridge (Bypass System UID & Permissions)"/>\n    <meta-data android:name="xposedminversion" android:value="93"/>\n    <meta-data android:name="xposedscope" android:value="android,com.android.systemui"/>\n</application>|g' app/src/main/AndroidManifest.xml
+
+        # 4. Tambahkan dependensi Xposed API ke build.gradle.kts
+        sed -i 's/dependencies {/dependencies {\n    compileOnly("de.robv.android.xposed:api:82")\n    compileOnly("de.robv.android.xposed:api:82:sources")/g' app/build.gradle.kts
+
+        # 5. Buat file XposedInit.kt menggunakan Heredoc
+        mkdir -p app/src/main/java/com/android/axion/gamespace
+        cat << 'EOF' > app/src/main/java/com/android/axion/gamespace/XposedInit.kt
+        package com.android.axion.gamespace
+
+        import android.content.pm.ApplicationInfo
+        import android.content.pm.PackageManager
+        import de.robv.android.xposed.IXposedHookLoadPackage
+        import de.robv.android.xposed.XC_MethodHook
+        import de.robv.android.xposed.XposedHelpers
+        import de.robv.android.xposed.callbacks.XC_LoadPackage
+
+        class XposedInit : IXposedHookLoadPackage {
+            override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
+                val targetPkg = "com.android.axion.gamespace"
+
+                // Hanya hook pada System Framework (package "android")
+                if (lpparam.packageName == "android") {
+                    
+                    // 1. Palsukan status System App dan UID
+                    XposedHelpers.findAndHookMethod(
+                        "android.app.ApplicationPackageManager", lpparam.classLoader,
+                        "getApplicationInfo", String::class.java, Int::class.java,
+                        object : XC_MethodHook() {
+                            override fun afterHookedMethod(param: MethodHookParam) {
+                                if (param.args[0] == targetPkg && param.result != null) {
+                                    val appInfo = param.result as ApplicationInfo
+                                    appInfo.flags = appInfo.flags or ApplicationInfo.FLAG_SYSTEM
+                                    appInfo.uid = 1000 // android.uid.system
+                                }
+                            }
+                        }
+                    )
+
+                    // 2. Bypass semua pengecekan izin (Permission Checks)
+                    XposedHelpers.findAndHookMethod(
+                        "android.app.ApplicationPackageManager", lpparam.classLoader,
+                        "checkPermission", String::class.java, String::class.java,
+                        object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (param.args[1] == targetPkg) {
+                                    param.result = PackageManager.PERMISSION_GRANTED
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+        }
+        EOF
+
+        echo "✅ Patching selesai!"
+
+    - name: Grant execute permission for gradlew
+      run: chmod +x gradlew
+
+    - name: Build Release APK
+      run: ./gradlew assembleRelease --no-daemon
+
+    - name: Upload Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: GameSpace-LSPosed-Release
+        path: app/build/outputs/apk/release/app-release.apk
+        retention-days: 90
