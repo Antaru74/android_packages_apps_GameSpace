@@ -1,118 +1,99 @@
 name: Build GameSpace with LSPosed Support
 
 on:
-  push:
-    branches: [ "lineage-23.2", "main", "master" ]
   workflow_dispatch:
+  push:
+    paths-ignore: ['**.md']
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-    - name: Checkout Repository
-      uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-    - name: Set up JDK 17
-      uses: actions/setup-java@v4
-      with:
-        java-version: '17'
-        distribution: 'temurin'
-        cache: gradle
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
 
-    - name: Apply LSPosed Patches
-      run: |
-        echo "Patching source for LSPosed..."
-        # 1. compileSdk TETAP 36, hanya turunkan min/targetSdk
-        sed -i 's/minSdk = 36/minSdk = 34/g' app/build.gradle.kts
-        sed -i 's/targetSdk = 36/targetSdk = 34/g' app/build.gradle.kts
-        # 2. buang sharedUserId
-        sed -i 's/android:sharedUserId="android.uid.system"//g' app/src/main/AndroidManifest.xml
-        # 3. suntik metadata Xposed sebelum </application>
-        sed -i 's|</application>|    <meta-data android:name="xposedmodule" android:value="true" />\n    <meta-data android:name="xposeddescription" android:value="GameSpace LSPosed Bridge" />\n    <meta-data android:name="xposedminversion" android:value="93" />\n    <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />\n</application>|' app/src/main/AndroidManifest.xml
-        # 4. array scope untuk LSPosed
-        mkdir -p app/src/main/res/values
-        cat > app/src/main/res/values/xposed_scope.xml << 'XML_EOF'
-        <?xml version="1.0" encoding="utf-8"?>
-        <resources>
-            <string-array name="xposed_scope">
-                <item>android</item>
-                <item>com.android.systemui</item>
-            </string-array>
-        </resources>
-        XML_EOF
-        # 5. buat class hook Xposed
-        mkdir -p app/src/main/java/com/android/axion/gamespace
-        cat > app/src/main/java/com/android/axion/gamespace/XposedInit.kt << 'KT_EOF'
-        package com.android.axion.gamespace
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
 
-        import android.content.pm.ApplicationInfo
-        import android.content.pm.PackageManager
-        import de.robv.android.xposed.IXposedHookLoadPackage
-        import de.robv.android.xposed.XC_MethodHook
-        import de.robv.android.xposed.XposedHelpers
-        import de.robv.android.xposed.callbacks.XC_LoadPackage
+      - name: Apply LSPosed Patches
+        run: |
+          echo "=== Patching source untuk LSPosed ==="
+          sed -i 's/minSdk = 36/minSdk = 34/g' app/build.gradle.kts
+          sed -i 's/targetSdk = 36/targetSdk = 34/g' app/build.gradle.kts
+          sed -i 's/android:sharedUserId="android.uid.system"//g' app/src/main/AndroidManifest.xml
+          sed -i 's|</application>|    <meta-data android:name="xposedmodule" android:value="true" />\n    <meta-data android:name="xposeddescription" android:value="GameSpace LSPosed Bridge" />\n    <meta-data android:name="xposedminversion" android:value="93" />\n    <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />\n</application>|' app/src/main/AndroidManifest.xml
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/xposed_scope.xml << 'XML_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+          <string-array name="xposed_scope">
+          <item>android</item>
+          <item>com.android.systemui</item>
+          </string-array>
+          </resources>
+          XML_EOF
+          mkdir -p app/src/main/java/com/android/axion/gamespace
+          cat > app/src/main/java/com/android/axion/gamespace/XposedInit.kt << 'KT_EOF'
+          package com.android.axion.gamespace
+          import android.content.pm.ApplicationInfo
+          import android.content.pm.PackageManager
+          import de.robv.android.xposed.IXposedHookLoadPackage
+          import de.robv.android.xposed.XC_MethodHook
+          import de.robv.android.xposed.XposedHelpers
+          import de.robv.android.xposed.callbacks.XC_LoadPackage
+          class XposedInit : IXposedHookLoadPackage {
+          override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
+          val targetPkg = "com.android.axion.gamespace"
+          if (lpparam.packageName != "android") return
+          XposedHelpers.findAndHookMethod("android.app.ApplicationPackageManager", lpparam.classLoader, "getApplicationInfo", String::class.java, Int::class.java, object : XC_MethodHook() {
+          override fun afterHookedMethod(param: MethodHookParam) {
+          if (param.args[0] == targetPkg && param.result != null) {
+          val ai = param.result as ApplicationInfo
+          ai.flags = ai.flags or ApplicationInfo.FLAG_SYSTEM
+          ai.uid = 1000
+          }
+          }
+          })
+          XposedHelpers.findAndHookMethod("android.app.ApplicationPackageManager", lpparam.classLoader, "checkPermission", String::class.java, String::class.java, object : XC_MethodHook() {
+          override fun beforeHookedMethod(param: MethodHookParam) {
+          if (param.args[1] == targetPkg) {
+          param.result = PackageManager.PERMISSION_GRANTED
+          }
+          }
+          })
+          }
+          }
+          KT_EOF
+          echo "=== Verifikasi ==="
+          grep -c "xposedmodule" app/src/main/AndroidManifest.xml || true
+          head -1 app/src/main/java/com/android/axion/gamespace/XposedInit.kt || true
 
-        class XposedInit : IXposedHookLoadPackage {
-            override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
-                val targetPkg = "com.android.axion.gamespace"
-                if (lpparam.packageName != "android") return
-                XposedHelpers.findAndHookMethod(
-                    "android.app.ApplicationPackageManager", lpparam.classLoader,
-                    "getApplicationInfo", String::class.java, Int::class.java,
-                    object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            if (param.args[0] == targetPkg && param.result != null) {
-                                val ai = param.result as ApplicationInfo
-                                ai.flags = ai.flags or ApplicationInfo.FLAG_SYSTEM
-                                ai.uid = 1000
-                            }
-                        }
-                    }
-                )
-                XposedHelpers.findAndHookMethod(
-                    "android.app.ApplicationPackageManager", lpparam.classLoader,
-                    "checkPermission", String::class.java, String::class.java,
-                    object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            if (param.args[1] == targetPkg) {
-                                param.result = PackageManager.PERMISSION_GRANTED
-                            }
-                        }
-                    }
-                )
-            }
-        }
-        KT_EOF
-        echo "Verifikasi injeksi:"
-        grep -c "xposedmodule" app/src/main/AndroidManifest.xml || true
-        head -3 app/src/main/java/com/android/axion/gamespace/XposedInit.kt || true
+      - name: Ambil Xposed API 82 (jar cadangan)
+        run: |
+          mkdir -p app/libs
+          curl -fL --retry 3 -o app/libs/api-82.jar https://api.xposed.info/de/robv/android/xposed/api/82/api-82.jar || true
+          test -s app/libs/api-82.jar || { echo "FATAL: gagal unduh api-82.jar"; exit 1; }
+          ls -l app/libs
 
-    - name: Add Xposed Repository
-      run: |
-        echo "Menambahkan repository Xposed ke settings.gradle.kts..."
-        # Tambahkan repository Xposed setelah mavenCentral() di settings.gradle.kts
-        sed -i 's|mavenCentral()|mavenCentral()\n        maven { url = uri("https://api.xposed.info/") }|g' settings.gradle.kts
-        echo "Verifikasi repository:"
-        grep -A 1 "mavenCentral" settings.gradle.kts || true
+      - name: Suntik dependency Xposed dari libs
+        run: |
+          sed -i 's|dependencies {|dependencies {\n    compileOnly(files("libs/api-82.jar"))|g' app/build.gradle.kts
+          grep -A 1 "^dependencies {" app/build.gradle.kts | head -3 || true
 
-    - name: Add Xposed Dependency
-      run: |
-        echo "Menambahkan dependency Xposed API..."
-        # Tambahkan dependency Xposed API
-        sed -i 's|dependencies {|dependencies {\n    compileOnly("de.robv.android.xposed:api:82")\n    compileOnly("de.robv.android.xposed:api:82:sources")|g' app/build.gradle.kts
-        echo "Verifikasi dependency:"
-        grep -A 2 "dependencies {" app/build.gradle.kts | head -5 || true
+      - name: Build APK (debug, debug key)
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
 
-    - name: Grant execute permission for gradlew
-      run: chmod +x gradlew
+      - name: Info APK
+        run: |
+          ls -l app/build/outputs/apk/debug/
+          sha256sum app/build/outputs/apk/debug/*.apk
 
-    - name: Build Release APK
-      run: ./gradlew assembleRelease --no-daemon
-
-    - name: Upload Artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: GameSpace-LSPosed-Release
-        path: app/build/outputs/apk/release/app-release.apk
-        retention-days: 90
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GameSpace-LSPosed-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
